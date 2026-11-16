@@ -220,6 +220,16 @@ textarea { display: block; resize: vertical; min-height: 85px; }
 .task input:checked + input { text-decoration: line-through; color: var(--muted); }
 .task button { flex: none; padding: 5px; border: 0; background: transparent; }
 .links a { display: block; overflow-wrap: anywhere; color: var(--accent); }
+.note-attachments { margin: 14px 0; padding: 10px 0; border-block: 1px solid var(--rule); }
+.note-attachments h3 { margin: 0 0 4px; font: inherit; font-weight: 700; }
+.note-attachments > small { display: block; }
+.note-attachments > small:empty { display: none; }
+#choose-image { margin: 8px 0; }
+#note-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 8px; }
+#note-images figure { min-width: 0; margin: 0; padding: 6px; border: 1px solid var(--rule); }
+#note-images a { display: block; }
+#note-images img { display: block; width: 100%; height: auto; max-height: 220px; object-fit: contain; }
+#note-images button { margin-top: 6px; }
 .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--rule); }
 #text-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
 #text-fields label { display: grid; align-content: start; gap: 4px; }
