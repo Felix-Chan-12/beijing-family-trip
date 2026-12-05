@@ -1,0 +1,13 @@
+---
+layout: null
+---
+{%- capture app -%}
+  {%- include_relative index.html -%}
+{%- endcapture -%}
+{%- capture guide -%}
+  {%- include_relative shared-guide.json -%}
+{%- endcapture -%}
+{%- capture embedded -%}
+  <textarea id="published-guide-snapshot" hidden>{{ guide | escape }}</textarea>
+{%- endcapture -%}
+{{- app | replace_first: '<!-- published-guide-snapshot -->', embedded -}}

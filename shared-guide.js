@@ -4,6 +4,13 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   const modeKey = 'bj-family-2027-edit-device';
   const authKey = 'bj-family-2027-publish-authorization';
   const byId = id => document.getElementById(id);
+  const embeddedGuide = byId('published-guide-snapshot');
+  const query = new URLSearchParams(location.search);
+  const onPublishedSite = location.hostname === 'felix-chan-12.github.io';
+  if (onPublishedSite && query.get('view') === 'shared' && !location.pathname.endsWith('/share.html')) {
+    location.replace(new URL('./share.html', location.href));
+    return;
+  }
   const status = byId('shared-status');
   const dialog = byId('publish-dialog');
   const form = byId('publish-form');
@@ -23,11 +30,11 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   let retryDelay = 15000;
   let changeVersion = 0;
   let preparedVersion = 0;
-  let editor = new URLSearchParams(location.search).get('edit') === '1';
+  let editor = query.get('edit') === '1';
   try {
     editor ||= localStorage.getItem(modeKey) === 'true';
   } catch {}
-  if (new URLSearchParams(location.search).get('view') === 'shared') editor = false;
+  if (embeddedGuide || query.get('view') === 'shared') editor = false;
   if (editor) try {
     authorization = JSON.parse(localStorage.getItem(authKey));
     if (!authorization?.token || typeof authorization.fingerprint !== 'string') authorization = null;
@@ -175,17 +182,20 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     status.textContent = '已发布版本 · ' + new Date(displayedTime).toLocaleString('zh-CN');
   }
 
+  function acceptPublishedGuide(raw) {
+    const time = Date.parse(raw.publishedAt);
+    if (time <= latestTime) return;
+    latest = validate(raw);
+    latestTime = time;
+    showLatest();
+    byId('local-edit').disabled = false;
+  }
+
   async function loadSource(url, options) {
     return request(url, options, 12000, async response => {
       if (response.status === 404) return;
       if (!response.ok) throw Error('读取失败');
-      const raw = await response.json();
-      const time = Date.parse(raw.publishedAt);
-      if (time <= latestTime) return;
-      latest = validate(raw);
-      latestTime = time;
-      showLatest();
-      byId('local-edit').disabled = false;
+      acceptPublishedGuide(await response.json());
     });
   }
 
@@ -215,6 +225,9 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
 
   function switchURL(editing) {
     const url = new URL(location.href);
+    if (onPublishedSite) {
+      return new URL(editing ? './?edit=1' : './share.html', url);
+    }
     url.searchParams.delete('edit');
     url.searchParams.delete('view');
     url.searchParams.set(editing ? 'edit' : 'view', editing ? '1' : 'shared');
@@ -235,7 +248,12 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   byId('shared-view').href = switchURL(false);
   byId('shared-view').target = '_blank';
   byId('shared-view').rel = 'noopener';
-  byId('refresh-shared').onclick = refreshShared;
+  byId('refresh-shared').onclick = () => {
+    if (!embeddedGuide || !latestTime) return refreshShared();
+    const refreshed = new URL(location.href);
+    refreshed.searchParams.set('t', Date.now());
+    location.replace(refreshed);
+  };
   byId('shared-view').hidden = !editor;
   byId('publish-guide').hidden = !editor;
   byId('local-edit').hidden = editor;
@@ -243,7 +261,11 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   byId('refresh-shared').hidden = editor;
   setReadOnly(!editor);
   if (!editor) {
-    refreshShared();
+    if (embeddedGuide) {
+      try { acceptPublishedGuide(JSON.parse(embeddedGuide.value)); } catch {}
+    }
+    if (latestTime) lastCheck = Date.now();
+    else refreshShared();
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && Date.now() - lastCheck > 30000) refreshShared();
     });
@@ -308,7 +330,10 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
       error.permanent = true;
       throw error;
     }
-    const blob = new Blob([JSON.stringify({ ...data, publishedAt: new Date().toISOString() })], { type: 'application/json' });
+    // Pages embeds this JSON through a Liquid include. Keep user text literal.
+    const json = JSON.stringify({ ...data, publishedAt: new Date().toISOString() })
+      .replace(/\{(?=[{%])/g, '\\u007b');
+    const blob = new Blob([json], { type: 'application/json' });
     if (blob.size > 100000000) {
       const error = Error('攻略和图片超过 GitHub 单文件的 100 MB 限制，请减少图片后重试。');
       error.permanent = true;
