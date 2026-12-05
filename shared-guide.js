@@ -13,10 +13,13 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   let prepared;
   let publishing = false;
   let latest;
+  let latestTime = 0;
+  let displayedTime = 0;
+  let refreshing;
+  let lastCheck = 0;
   let authorization;
   let timer;
   let dirty = false;
-  let ready = false;
   let retryDelay = 15000;
   let changeVersion = 0;
   let preparedVersion = 0;
@@ -32,6 +35,20 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
 
   function updateAuthorization() {
     byId('forget-publish').hidden = !editor || !authorization;
+  }
+
+  function pauseAuthorization(error, permission) {
+    if (!authorization || authorization.token !== permission.token) return;
+    const needsToken = Boolean(error.needsToken);
+    authorization = { ...authorization, paused: error.message, needsToken };
+    try { localStorage.setItem(authKey, JSON.stringify(authorization)); } catch {}
+    showPaused();
+  }
+
+  function showPaused() {
+    status.textContent = authorization.paused + (authorization.needsToken
+      ? ' 请点「发布更新」，输入有效令牌。'
+      : ' 已保留授权。请点「发布更新」检查并继续。');
   }
 
   function forgetAuthorization() {
@@ -52,7 +69,7 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
 
   function scheduleAutomatic(delay = 5000) {
     clearTimeout(timer);
-    if (!editor || !authorization || !ready) return;
+    if (!editor || !authorization || authorization.paused) return;
     timer = setTimeout(automaticPublish, delay);
   }
 
@@ -60,10 +77,12 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     if (!editor) return;
     changeVersion++;
     dirty = true;
-    if (authorization) status.textContent = '已保存到本机，结束编辑后将自动发布…';
+    if (authorization?.paused) showPaused();
+    else if (authorization) status.textContent = '已保存到本机，结束编辑后将自动发布…';
     scheduleAutomatic();
   });
-  document.addEventListener('close', () => {
+  document.addEventListener('close', event => {
+    if (!editor && event.target.id === 'editor') showLatest();
     if (authorization) scheduleAutomatic();
   }, true);
   window.addEventListener('online', () => { if (dirty) scheduleAutomatic(0); });
@@ -76,25 +95,28 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     if (!editor || event.key !== authKey) return;
     try { authorization = event.newValue ? JSON.parse(event.newValue) : null; } catch { authorization = null; }
     updateAuthorization();
-    if (authorization) scheduleAutomatic();
+    if (authorization?.paused) showPaused();
+    else if (authorization) scheduleAutomatic();
     else clearTimeout(timer);
   });
 
   async function automaticPublish() {
-    if (!editor || !authorization || !ready) return;
+    if (!editor || !authorization || authorization.paused) return;
     if (publishing || document.querySelector('dialog[open]')) return;
     const run = async () => {
       if (!authorization) return;
       publishing = true;
-      const permission = authorization;
+      let permission = authorization;
       const version = changeVersion;
       let attempted = false;
       try {
         const stored = localStorage.getItem(authKey);
         if (!stored) return;
-        authorization = JSON.parse(stored);
+        permission = authorization = JSON.parse(stored);
+        if (permission.paused) return;
         const data = await snapshot();
         const digest = await fingerprint(data);
+        if (authorization !== permission) return;
         if (digest === authorization.fingerprint) {
           dirty = changeVersion !== version;
           status.textContent = '自动发布已开启，当前内容已同步。';
@@ -102,7 +124,7 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
         }
         status.textContent = '正在自动发布…';
         attempted = true;
-        const sha = await upload(data, authorization.token, authorization.sha);
+        const sha = await upload(data, permission.token, permission.sha);
         if (authorization === null || permission.token !== authorization.token) return;
         const latestRecord = localStorage.getItem(authKey);
         if (!latestRecord) return;
@@ -116,8 +138,7 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
       } catch (error) {
         dirty = true;
         if (error.permanent) {
-          forgetAuthorization();
-          status.textContent = error.message + ' 自动发布已暂停，请点「发布更新」重新授权。';
+          pauseAuthorization(error, permission);
         } else {
           status.textContent = '自动发布暂未成功，修改已保存在本机，将自动重试。';
           retryDelay = Math.min(60000, retryDelay * 2);
@@ -135,24 +156,61 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     } else await run();
   }
 
-  function request(url, options = {}) {
-    return fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(120000), ...options });
+  async function request(url, options = {}, timeout = 120000, consume = response => response) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeout);
+    try {
+      return await consume(await fetch(url, { cache: 'no-store', signal: controller.signal, ...options }));
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
-  async function load() {
-    try {
-      const response = await request(endpoint + '?ref=' + branch + '&t=' + Date.now(), {
-        headers: { Accept: 'application/vnd.github.raw+json' },
-      });
-      if (response.ok) return await response.json();
-      if (response.status !== 404) throw Error('无法连接 GitHub，请稍后重试。');
-    } catch {
-      // Pages can still serve the published copy if the API is unavailable.
-      const cached = await request('./shared-guide.json?t=' + Date.now());
-      if (cached.ok) return await cached.json();
-      throw Error('暂时无法获取已发布的攻略，请检查网络后刷新。');
+  function showLatest() {
+    if (editor || !latestTime || document.getElementById('editor').open) return;
+    if (latestTime !== displayedTime) {
+      display(latest);
+      displayedTime = latestTime;
     }
-    return null;
+    status.textContent = '已发布版本 · ' + new Date(displayedTime).toLocaleString('zh-CN');
+  }
+
+  async function loadSource(url, options) {
+    return request(url, options, 12000, async response => {
+      if (response.status === 404) return;
+      if (!response.ok) throw Error('读取失败');
+      const raw = await response.json();
+      const time = Date.parse(raw.publishedAt);
+      if (time <= latestTime) return;
+      latest = validate(raw);
+      latestTime = time;
+      showLatest();
+      byId('local-edit').disabled = false;
+    });
+  }
+
+  function refreshShared() {
+    if (refreshing) return refreshing;
+    lastCheck = Date.now();
+    byId('refresh-shared').disabled = true;
+    if (!latestTime) status.textContent = '正在读取已发布的攻略…';
+    const stamp = Date.now();
+    refreshing = Promise.allSettled([
+      loadSource('./shared-guide.json?t=' + stamp),
+      loadSource(endpoint + '?ref=' + branch + '&t=' + stamp, {
+        headers: { Accept: 'application/vnd.github.raw+json' },
+      }),
+    ]).then(results => {
+      if (latestTime) showLatest();
+      else status.textContent = results.every(result => result.status === 'fulfilled')
+        ? '还没有已发布的攻略。请在电脑编辑后发布。'
+        : '暂时无法读取已发布的攻略。请点「刷新已发布版本」重试。';
+    }).finally(() => {
+      byId('refresh-shared').disabled = false;
+      byId('local-edit').disabled = false;
+      refreshing = null;
+    });
+    return refreshing;
   }
 
   function switchURL(editing) {
@@ -177,13 +235,25 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   byId('shared-view').href = switchURL(false);
   byId('shared-view').target = '_blank';
   byId('shared-view').rel = 'noopener';
-  byId('refresh-shared').onclick = () => location.reload();
+  byId('refresh-shared').onclick = refreshShared;
   byId('shared-view').hidden = !editor;
   byId('publish-guide').hidden = !editor;
   byId('local-edit').hidden = editor;
   byId('local-edit').disabled = !editor;
   byId('refresh-shared').hidden = editor;
   setReadOnly(!editor);
+  if (!editor) {
+    refreshShared();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && Date.now() - lastCheck > 30000) refreshShared();
+    });
+  }
+
+  function updateTokenInput() {
+    const remembered = authorization && !authorization.needsToken;
+    tokenInput.required = !remembered;
+    tokenInput.placeholder = remembered ? '已记住令牌，留空即可发布' : '';
+  }
 
   byId('publish-guide').onclick = async () => {
     if (publishing) return;
@@ -198,11 +268,12 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
       if (!dialog.open) return;
       prepared = { ...data, publishedAt: new Date().toISOString() };
       remember.checked = Boolean(authorization);
-      tokenInput.required = !authorization;
-      tokenInput.placeholder = authorization ? '已记住此电脑的授权，可直接发布' : '';
-      byId('publish-status').textContent = '本次将发布 ' + data.images.length + ' 张图片及当前全部攻略。';
+      updateTokenInput();
+      byId('publish-status').textContent = (authorization?.paused ? authorization.paused + ' ' : '') +
+        '本次将发布 ' + data.images.length + ' 张图片及当前全部攻略。';
       submit.disabled = false;
-      tokenInput.focus();
+      if (tokenInput.required) tokenInput.focus();
+      else submit.focus();
     } catch {
       byId('publish-status').textContent = '未能读取本机攻略或图片，本次尚未发布。请重试。';
     }
@@ -230,7 +301,7 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
       'X-GitHub-Api-Version': '2022-11-28',
     };
     const metadata = await request(endpoint + '?ref=' + branch, { headers });
-    if (!metadata.ok && metadata.status !== 404) throw publishError(metadata.status);
+    if (!metadata.ok && metadata.status !== 404) throw publishError(metadata);
     const previous = metadata.ok ? await metadata.json() : null;
     if (expectedSha !== undefined && previous?.sha !== expectedSha) {
       const error = Error('仓库已有其他地方发布的新版本。');
@@ -253,19 +324,24 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
         ...(previous ? { sha: previous.sha } : {}),
       }),
     });
-    if (!result.ok) throw publishError(result.status);
+    if (!result.ok) throw publishError(result);
     return (await result.json()).content.sha;
   }
 
-  function publishError(code) {
+  function publishError(response) {
+    const code = response.status;
+    if (code === 429 || (code === 403 && (response.headers.get('Retry-After') || response.headers.get('X-RateLimit-Remaining') === '0'))) {
+      return Error('GitHub 暂时限制请求，请稍后重试。');
+    }
     const error = Error(apiError(code));
-    error.permanent = [401, 403, 404, 422].includes(code);
+    error.permanent = [401, 403, 404, 409, 422].includes(code);
+    error.needsToken = code === 401;
     return error;
   }
 
   form.onsubmit = async event => {
     event.preventDefault();
-    const credential = tokenInput.value.trim() || authorization?.token;
+    const credential = tokenInput.value.trim() || (!authorization?.needsToken && authorization?.token);
     if (publishing || !prepared || !credential) return;
     publishing = true;
     submit.disabled = true;
@@ -290,8 +366,10 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
         : remember.checked ? '发布成功，但浏览器无法记住授权，下次仍需手动发布。'
         : '发布成功。手机打开分享链接或刷新页面即可查看。';
     } catch (error) {
+      if (error.permanent && authorization?.token === credential) pauseAuthorization(error, authorization);
+      updateTokenInput();
       status.textContent = '本次发布未完成，请在发布窗口查看原因。';
-      byId('publish-status').textContent = error instanceof TypeError || error.name === 'TimeoutError'
+      byId('publish-status').textContent = error instanceof TypeError || error.name === 'AbortError'
         ? '上传连接中断，请重试。若已提交成功，重试将发布相同内容。'
         : error.message;
       submit.disabled = false;
@@ -311,28 +389,13 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     return '发布失败（' + code + '），请稍后重试。';
   }
 
-  (async () => {
-    status.textContent = editor ? '本机编辑模式，修改后请点「发布更新」。' : '正在读取已发布的攻略…';
-    try {
-      const raw = await load();
-      if (!raw) {
-        if (!editor) status.textContent = '还没有已发布的攻略。请在电脑进入本机编辑后发布。';
-        return;
-      }
-      latest = validate(raw);
-      if (!editor) {
-        await display(latest);
-        status.textContent = '已发布版本 · ' + new Date(raw.publishedAt).toLocaleString('zh-CN');
-      }
-    } catch (error) {
-      if (!editor) status.textContent = error.message + ' 当前显示页面内置行程。';
-    } finally {
-      ready = true;
-      if (authorization) {
-        status.textContent = '自动发布已开启，正在核对本机修改…';
-        scheduleAutomatic();
-      }
-      byId('local-edit').disabled = false;
+  if (editor) {
+    if (authorization?.paused) showPaused();
+    else if (authorization) {
+      status.textContent = '自动发布已开启，正在核对本机修改…';
+      scheduleAutomatic();
+    } else {
+      status.textContent = '本机编辑模式。首次发布时可勾选「记住此电脑的授权」。';
     }
-  })();
+  }
 }
