@@ -82,6 +82,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #reserve-cards .schedule-card { flex: 0 0 clamp(115px, 18vw, 188px); margin-bottom: 0; }
 .reserve-empty { align-self: center; padding: 3px 8px; color: var(--custom-text, var(--muted)); }
 .schedule-scroll { overflow-x: auto; }
+.board-zoom { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 0 10px; }
+.board-zoom output { min-width: 62px; text-align: center; }
+.board-zoom button { min-width: 44px; min-height: 44px; }
+.board-zoom button:disabled { opacity: .45; cursor: default; }
 .schedule-table {
   width: 100%;
   min-width: 860px;
@@ -262,6 +266,19 @@ textarea { display: block; resize: vertical; min-height: 85px; }
   .schedule-table th { padding-inline: 7px; }
   .tools button, .plain, .primary { min-height: 42px; }
   #text-fields { grid-template-columns: 1fr; }
+}
+@media (max-width: 1024px) {
+  .schedule-scroll { touch-action: pan-x pan-y; }
+  .schedule-stage { position: relative; overflow: hidden; }
+  .schedule-table {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 860px;
+    transform: scale(var(--board-scale, 1));
+    transform-origin: top left;
+  }
+  .schedule-table th:first-child { position: static; }
 }
 
 .swap-day-button {
