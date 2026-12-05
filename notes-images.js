@@ -81,6 +81,7 @@ function createNotesImages(editor, activeCard, validCard, text) {
         remove.onclick = async () => {
           try {
             await enqueue(() => transaction('readwrite', store => store.delete(id)));
+            window.dispatchEvent(new Event('guidechange'));
             if (activeCard() !== card) return;
             status.textContent = text('image-removed', '已移除图片。');
             await render(card);
@@ -112,6 +113,7 @@ function createNotesImages(editor, activeCard, validCard, text) {
           store.add({ id: crypto.randomUUID(), card, name: blob.name, blob, created: Date.now() });
         }
       }));
+      if(supported.length)window.dispatchEvent(new Event('guidechange'));
       if (activeCard() !== card) return;
       status.textContent = supported.length === files.length
         ? text('images-saved', '图片已保存。')
@@ -193,10 +195,11 @@ function createNotesImages(editor, activeCard, validCard, text) {
         return { id, card, name, created, blob };
       });
     },
-    import(images) {
-      return enqueue(() => images.length && transaction('readwrite', store => {
+    async import(images) {
+      await enqueue(() => images.length && transaction('readwrite', store => {
         for (const record of images) store.put(record);
       }));
+      if(images.length)window.dispatchEvent(new Event('guidechange'));
     },
   };
 }

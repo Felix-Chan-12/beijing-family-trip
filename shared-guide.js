@@ -2,20 +2,138 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   const endpoint = 'https://api.github.com/repos/Felix-Chan-12/beijing-family-trip/contents/shared-guide.json';
   const branch = 'main';
   const modeKey = 'bj-family-2027-edit-device';
+  const authKey = 'bj-family-2027-publish-authorization';
   const byId = id => document.getElementById(id);
   const status = byId('shared-status');
   const dialog = byId('publish-dialog');
   const form = byId('publish-form');
   const tokenInput = byId('github-token');
   const submit = byId('confirm-publish');
+  const remember = byId('remember-publish');
   let prepared;
   let publishing = false;
   let latest;
+  let authorization;
+  let timer;
+  let dirty = false;
+  let ready = false;
+  let retryDelay = 15000;
+  let changeVersion = 0;
+  let preparedVersion = 0;
   let editor = new URLSearchParams(location.search).get('edit') === '1';
   try {
     editor ||= localStorage.getItem(modeKey) === 'true';
   } catch {}
   if (new URLSearchParams(location.search).get('view') === 'shared') editor = false;
+  if (editor) try {
+    authorization = JSON.parse(localStorage.getItem(authKey));
+    if (!authorization?.token || typeof authorization.fingerprint !== 'string') authorization = null;
+  } catch {}
+
+  function updateAuthorization() {
+    byId('forget-publish').hidden = !editor || !authorization;
+  }
+
+  function forgetAuthorization() {
+    clearTimeout(timer);
+    authorization = null;
+    try { localStorage.removeItem(authKey); } catch {}
+    updateAuthorization();
+    status.textContent = '已关闭自动发布并清除本机授权。本机草稿会继续保存。';
+  }
+  byId('forget-publish').onclick = forgetAuthorization;
+  updateAuthorization();
+
+  async function fingerprint(data) {
+    const bytes = new TextEncoder().encode(JSON.stringify(data));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function scheduleAutomatic(delay = 5000) {
+    clearTimeout(timer);
+    if (!editor || !authorization || !ready) return;
+    timer = setTimeout(automaticPublish, delay);
+  }
+
+  window.addEventListener('guidechange', () => {
+    if (!editor) return;
+    changeVersion++;
+    dirty = true;
+    if (authorization) status.textContent = '已保存到本机，结束编辑后将自动发布…';
+    scheduleAutomatic();
+  });
+  document.addEventListener('close', () => {
+    if (authorization) scheduleAutomatic();
+  }, true);
+  window.addEventListener('online', () => { if (dirty) scheduleAutomatic(0); });
+  window.addEventListener('beforeunload', event => {
+    if (!editor || !authorization || (!dirty && !publishing)) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+  window.addEventListener('storage', event => {
+    if (!editor || event.key !== authKey) return;
+    try { authorization = event.newValue ? JSON.parse(event.newValue) : null; } catch { authorization = null; }
+    updateAuthorization();
+    if (authorization) scheduleAutomatic();
+    else clearTimeout(timer);
+  });
+
+  async function automaticPublish() {
+    if (!editor || !authorization || !ready) return;
+    if (publishing || document.querySelector('dialog[open]')) return;
+    const run = async () => {
+      if (!authorization) return;
+      publishing = true;
+      const permission = authorization;
+      const version = changeVersion;
+      let attempted = false;
+      try {
+        const stored = localStorage.getItem(authKey);
+        if (!stored) return;
+        authorization = JSON.parse(stored);
+        const data = await snapshot();
+        const digest = await fingerprint(data);
+        if (digest === authorization.fingerprint) {
+          dirty = changeVersion !== version;
+          status.textContent = '自动发布已开启，当前内容已同步。';
+          return;
+        }
+        status.textContent = '正在自动发布…';
+        attempted = true;
+        const sha = await upload(data, authorization.token, authorization.sha);
+        if (authorization === null || permission.token !== authorization.token) return;
+        const latestRecord = localStorage.getItem(authKey);
+        if (!latestRecord) return;
+        authorization = { ...authorization, fingerprint: digest, sha };
+        localStorage.setItem(authKey, JSON.stringify(authorization));
+        dirty = changeVersion !== version;
+        retryDelay = 15000;
+        status.textContent = dirty
+          ? '已发布一版，正在等待后续修改同步…'
+          : '已自动发布，手机刷新即可查看。';
+      } catch (error) {
+        dirty = true;
+        if (error.permanent) {
+          forgetAuthorization();
+          status.textContent = error.message + ' 自动发布已暂停，请点「发布更新」重新授权。';
+        } else {
+          status.textContent = '自动发布暂未成功，修改已保存在本机，将自动重试。';
+          retryDelay = Math.min(60000, retryDelay * 2);
+        }
+      } finally {
+        publishing = false;
+        if (dirty && authorization) scheduleAutomatic(attempted ? retryDelay : 5000);
+      }
+    };
+    if (navigator.locks) {
+      await navigator.locks.request('beijing-trip-publish', { ifAvailable: true }, async lock => {
+        if (lock) await run();
+        else scheduleAutomatic(5000);
+      });
+    } else await run();
+  }
 
   function request(url, options = {}) {
     return fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(120000), ...options });
@@ -68,15 +186,20 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
   setReadOnly(!editor);
 
   byId('publish-guide').onclick = async () => {
+    if (publishing) return;
     status.textContent = '正在准备发布本机攻略…';
     prepared = null;
     submit.disabled = true;
     byId('publish-status').textContent = '正在整理本机攻略和图片…';
     dialog.showModal();
     try {
+      preparedVersion = changeVersion;
       const data = await snapshot();
       if (!dialog.open) return;
       prepared = { ...data, publishedAt: new Date().toISOString() };
+      remember.checked = Boolean(authorization);
+      tokenInput.required = !authorization;
+      tokenInput.placeholder = authorization ? '已记住此电脑的授权，可直接发布' : '';
       byId('publish-status').textContent = '本次将发布 ' + data.images.length + ' 张图片及当前全部攻略。';
       submit.disabled = false;
       tokenInput.focus();
@@ -100,39 +223,72 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     });
   }
 
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (publishing || !prepared || !tokenInput.value.trim()) return;
-    publishing = true;
-    submit.disabled = true;
-    byId('close-publish').disabled = true;
-    const credential = tokenInput.value.trim();
-    tokenInput.value = '';
+  async function upload(data, credential, expectedSha) {
     const headers = {
       Accept: 'application/vnd.github+json',
       Authorization: 'Bearer ' + credential,
       'X-GitHub-Api-Version': '2022-11-28',
     };
+    const metadata = await request(endpoint + '?ref=' + branch, { headers });
+    if (!metadata.ok && metadata.status !== 404) throw publishError(metadata.status);
+    const previous = metadata.ok ? await metadata.json() : null;
+    if (expectedSha !== undefined && previous?.sha !== expectedSha) {
+      const error = Error('仓库已有其他地方发布的新版本。');
+      error.permanent = true;
+      throw error;
+    }
+    const blob = new Blob([JSON.stringify({ ...data, publishedAt: new Date().toISOString() })], { type: 'application/json' });
+    if (blob.size > 100000000) {
+      const error = Error('攻略和图片超过 GitHub 单文件的 100 MB 限制，请减少图片后重试。');
+      error.permanent = true;
+      throw error;
+    }
+    const content = await base64(blob);
+    const result = await request(endpoint, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: 'Publish family trip guide',
+        branch, content,
+        ...(previous ? { sha: previous.sha } : {}),
+      }),
+    });
+    if (!result.ok) throw publishError(result.status);
+    return (await result.json()).content.sha;
+  }
+
+  function publishError(code) {
+    const error = Error(apiError(code));
+    error.permanent = [401, 403, 404, 422].includes(code);
+    return error;
+  }
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const credential = tokenInput.value.trim() || authorization?.token;
+    if (publishing || !prepared || !credential) return;
+    publishing = true;
+    submit.disabled = true;
+    byId('close-publish').disabled = true;
+    tokenInput.value = '';
     byId('publish-status').textContent = '正在上传，请保持窗口打开…';
     try {
-      const metadata = await request(endpoint + '?ref=' + branch, { headers });
-      if (!metadata.ok && metadata.status !== 404) throw new Error(apiError(metadata.status));
-      const previous = metadata.ok ? await metadata.json() : null;
-      const blob = new Blob([JSON.stringify(prepared)], { type: 'application/json' });
-      if (blob.size > 100000000) throw Error('攻略和图片超过 GitHub 单文件的 100 MB 限制，请减少图片后重试。');
-      const content = await base64(blob);
-      const result = await request(endpoint, {
-        method: 'PUT',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: 'Publish family trip guide',
-          branch, content,
-          ...(previous ? { sha: previous.sha } : {}),
-        }),
-      });
-      if (!result.ok) throw Error(apiError(result.status));
+      const { publishedAt, ...data } = prepared;
+      const sha = await upload(data, credential);
+      dirty = changeVersion !== preparedVersion;
+      let remembered = false;
+      if (remember.checked) {
+        try {
+          authorization = { token: credential, sha, fingerprint: await fingerprint(data) };
+          localStorage.setItem(authKey, JSON.stringify(authorization));
+          remembered = true;
+        } catch { authorization = null; }
+      } else forgetAuthorization();
+      updateAuthorization();
       dialog.close();
-      status.textContent = '发布成功。手机打开分享链接或刷新页面即可查看。';
+      status.textContent = remembered ? '发布成功，已开启自动发布。以后修改完成后会自动同步。'
+        : remember.checked ? '发布成功，但浏览器无法记住授权，下次仍需手动发布。'
+        : '发布成功。手机打开分享链接或刷新页面即可查看。';
     } catch (error) {
       status.textContent = '本次发布未完成，请在发布窗口查看原因。';
       byId('publish-status').textContent = error instanceof TypeError || error.name === 'TimeoutError'
@@ -143,6 +299,7 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     } finally {
       publishing = false;
       byId('close-publish').disabled = false;
+      if (dirty && authorization) scheduleAutomatic();
     }
   };
 
@@ -170,6 +327,11 @@ function connectSharedGuide({ snapshot, validate, display, seed, hasDraft, setRe
     } catch (error) {
       if (!editor) status.textContent = error.message + ' 当前显示页面内置行程。';
     } finally {
+      ready = true;
+      if (authorization) {
+        status.textContent = '自动发布已开启，正在核对本机修改…';
+        scheduleAutomatic();
+      }
       byId('local-edit').disabled = false;
     }
   })();

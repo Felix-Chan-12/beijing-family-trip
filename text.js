@@ -54,6 +54,7 @@ function createTextEditor(refresh, notify) {
     unsaved = !saved;
     apply();
     refresh();
+    if(saved)window.dispatchEvent(new Event('guidechange'));
     return saved;
   }
 

@@ -225,6 +225,7 @@ function createSchedule(days, entry, afterRender, text, openColor) {
     undo.disabled = history.length === 0;
     try {
       localStorage.setItem(key, JSON.stringify(layout));
+      window.dispatchEvent(new Event('guidechange'));
       unsaved = false;
       status.textContent = message + '，' + text('move-saved', '已保存。');
       return true;
