@@ -82,6 +82,7 @@ function createTextEditor(refresh, notify) {
     if (Object.keys(changes).length) notify(save(changes));
   };
   window.addEventListener('storage', event => {
+    if (document.body.classList.contains('shared-view')) return;
     if (event.key !== key || unsaved || dialog.open || document.getElementById('editor').open) return;
     try {
       values = load();
@@ -91,6 +92,11 @@ function createTextEditor(refresh, notify) {
   });
   return {
     text, validate, save,
+    display(next) {
+      values = next;
+      apply();
+      refresh();
+    },
     init() {
       try { values = load(); } catch {}
       apply();

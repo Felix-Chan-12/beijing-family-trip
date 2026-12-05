@@ -8,6 +8,7 @@ function createNotesImages(editor, activeCard, validCard, text) {
   let revision = 0;
   let urls = [];
   let pending = Promise.resolve();
+  let shared = null;
 
   function openDatabase() {
     if (!database) {
@@ -54,7 +55,9 @@ function createNotesImages(editor, activeCard, validCard, text) {
     clear();
     const current = revision;
     try {
-      const images = await transaction('readonly', store => store.index('card').getAll(card));
+      const images = shared === null
+        ? await transaction('readonly', store => store.index('card').getAll(card))
+        : shared.filter(image => image.card === card);
       if (current !== revision || activeCard() !== card) return;
       images.sort((a, b) => a.created - b.created);
       images.forEach(({ id, name, blob }, index) => {
@@ -85,7 +88,8 @@ function createNotesImages(editor, activeCard, validCard, text) {
             if (activeCard() === card) status.textContent = text('image-delete-failed', '未能移除图片，请重试。');
           }
         };
-        item.append(preview, remove);
+        item.append(preview);
+        if (shared === null) item.append(remove);
         gallery.append(item);
       });
     } catch {
@@ -98,6 +102,7 @@ function createNotesImages(editor, activeCard, validCard, text) {
   }
 
   async function attach(files) {
+    if (shared !== null) return;
     const card = activeCard();
     if (!card || !files.length) return;
     const supported = files.filter(acceptable);
@@ -153,9 +158,23 @@ function createNotesImages(editor, activeCard, validCard, text) {
       render(card);
     },
     clear,
+    async hasImages() {
+      await pending;
+      return (await transaction('readonly', store => store.count())) > 0;
+    },
+    showShared(images) {
+      shared = images;
+      if (activeCard()) render(activeCard());
+    },
+    replace(images) {
+      return enqueue(() => transaction('readwrite', store => {
+        store.clear();
+        for (const record of images) store.put(record);
+      }));
+    },
     async export() {
       await pending;
-      const images = await transaction('readonly', store => store.getAll());
+      const images = shared === null ? await transaction('readonly', store => store.getAll()) : shared;
       return Promise.all(images.map(async ({ blob, ...record }) => ({ ...record, data: await dataURL(blob) })));
     },
     validate(images) {

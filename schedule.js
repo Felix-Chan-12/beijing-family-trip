@@ -375,6 +375,7 @@ function createSchedule(days, entry, afterRender, text, openColor) {
   }
 
   window.addEventListener('storage', event => {
+    if (document.body.classList.contains('shared-view')) return;
     if (event.key !== key || drag || unsaved) return;
     try {
       layout = event.newValue ? validate(JSON.parse(event.newValue)) : defaults;
@@ -388,5 +389,9 @@ function createSchedule(days, entry, afterRender, text, openColor) {
   });
 
   render();
-  return { get layout() { return layout; }, validate, same, render, import: next => commit(next, text('order-imported', '已导入行程顺序')) };
+  return {
+    get layout() { return layout; }, validate, same, render,
+    display(next) { layout = next; render(); afterRender(); },
+    import: next => commit(next, text('order-imported', '已导入行程顺序')),
+  };
 }

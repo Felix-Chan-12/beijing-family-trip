@@ -230,6 +230,27 @@ textarea { display: block; resize: vertical; min-height: 85px; }
 #note-images a { display: block; }
 #note-images img { display: block; width: 100%; height: auto; max-height: 220px; object-fit: contain; }
 #note-images button { margin-top: 6px; }
+.sharing-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; }
+.sharing-tools small { flex: 1 1 280px; }
+.sharing-tools a, #publish-dialog a { color: var(--blue); }
+#publish-dialog p { margin: 12px 0; }
+#publish-status { display: block; margin-top: 12px; }
+.shared-view .tools,
+.shared-view .schedule-toolbar,
+.shared-view .card-handle,
+.shared-view .choose-color,
+.shared-view .card-ready,
+.shared-view .color-controls,
+.shared-view label[for=card-color],
+.shared-view #choose-image,
+.shared-view .note-attachments > small:not([role=status]),
+.shared-view #image-file,
+.shared-view #add,
+.shared-view .task button { display: none; }
+.shared-view .entry { padding-right: 8px; }
+.shared-view #editor input:disabled,
+.shared-view #editor textarea:disabled { opacity: 1; color: var(--ink); -webkit-text-fill-color: var(--ink); }
+[hidden] { display: none !important; }
 .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--rule); }
 #text-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
 #text-fields label { display: grid; align-content: start; gap: 4px; }
